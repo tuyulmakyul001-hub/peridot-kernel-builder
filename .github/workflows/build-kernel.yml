@@ -295,29 +295,37 @@ jobs:
               exit 1
             fi
 
-            echo "::group::SUSFS kernel-side patch"
-            SD="$RUNNER_TEMP/susfs4ksu"
-            rm -rf "$SD"
-            git clone --no-checkout --quiet https://gitlab.com/simonpunk/susfs4ksu.git "$SD"
-            pushd "$SD" >/dev/null
-            SUSFS_SHA="$(resolve "$SUSFS_REF" || true)"
-            if [ -z "$SUSFS_SHA" ]; then
-              echo "::error::SUSFS ref '$SUSFS_REF' not found"; git branch -r; exit 1
-            fi
-            git checkout -q --detach "$SUSFS_SHA"
-            popd >/dev/null
+            if [ -f fs/susfs.c ] && [ -f include/linux/susfs.h ] && grep -q 'CONFIG_KSU_SUSFS' fs/Makefile; then
+              echo "SUSFS already present in kernel source; skipping susfs4ksu patch."
+              SUSFS_SHA="in-tree"
+            else
+              echo "::group::SUSFS kernel-side patch"
+              SD="$RUNNER_TEMP/susfs4ksu"
+              rm -rf "$SD"
+              git clone --no-checkout --quiet https://gitlab.com/simonpunk/susfs4ksu.git "$SD"
+              pushd "$SD" >/dev/null
+              SUSFS_SHA="$(resolve "$SUSFS_REF" || true)"
+              if [ -z "$SUSFS_SHA" ]; then
+                echo "::error::SUSFS ref '$SUSFS_REF' not found"; git branch -r; exit 1
+              fi
+              git checkout -q --detach "$SUSFS_SHA"
+              popd >/dev/null
 
-            KP="$SD/kernel_patches"
-            cp -a "$KP/fs/." fs/
-            cp -a "$KP/include/linux/." include/linux/
-            PATCH="$(ls "$KP"/50_add_susfs_in_*.patch | head -n1)"
-            echo "applying $(basename "$PATCH") from $SUSFS_REF ($SUSFS_SHA)"
-            if ! patch -p1 --forward --no-backup-if-mismatch < "$PATCH"; then
-              echo "::error::SUSFS kernel patch did not apply cleanly (rejects are uploaded as an artifact)"
-              find . -name '*.rej' -not -path './KernelSU/*' | head -n 50
-              exit 1
+              KP="$SD/kernel_patches"
+              cp -a "$KP/fs/." fs/
+              cp -a "$KP/include/linux/." include/linux/
+              PATCH="$(ls "$KP"/50_add_susfs_in_*.patch | head -n1)"
+              echo "applying $(basename "$PATCH") from $SUSFS_REF ($SUSFS_SHA)"
+              if ! patch -p1 --forward --fuzz=3 --no-backup-if-mismatch < "$PATCH"; then
+                echo "::error::SUSFS kernel patch did not apply cleanly (rejects are uploaded as an artifact)"
+                while IFS= read -r rej; do
+                  echo "--- $rej ---"
+                  cat "$rej"
+                done < <(find . -name '*.rej' -not -path './KernelSU/*')
+                exit 1
+              fi
+              echo "::endgroup::"
             fi
-            echo "::endgroup::"
           fi
 
           {
