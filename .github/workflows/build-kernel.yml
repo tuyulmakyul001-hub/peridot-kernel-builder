@@ -4,6 +4,10 @@
 #   ksunext, ksunext-susfs, sukisu-nova, sukisu-nova-susfs, bakasu, bakasu-susfs
 #
 # Run it from Actions -> "Build kernel (peridot / SM8635)" -> Run workflow.
+#
+# The kernel source is chosen with the kernel_repo / kernel_branch inputs, so this
+# file can live in the kernel repo itself or in a separate "builder" repo. For a
+# private kernel repo, add a repo secret KERNEL_REPO_TOKEN (read access to it).
 
 name: Build kernel (peridot / SM8635)
 
@@ -22,6 +26,12 @@ on:
           - sukisu-nova-susfs
           - bakasu
           - bakasu-susfs
+      kernel_repo:
+        description: "Kernel source repository (owner/name)"
+        default: hoshikv/kernel_xiaomi_sm8635
+      kernel_branch:
+        description: "Kernel source branch, tag or commit"
+        default: main
       release:
         description: Publish the zips as a GitHub release
         type: boolean
@@ -78,6 +88,8 @@ defaults:
 
 env:
   DEVICE: peridot
+  KERNEL_REPO: ${{ inputs.kernel_repo || 'hoshikv/kernel_xiaomi_sm8635' }}
+  KERNEL_BRANCH: ${{ inputs.kernel_branch || 'main' }}
   DEFCONFIG: ${{ inputs.defconfig || 'gki_defconfig' }}
   EXTRA_CONFIGS: ${{ inputs.extra_configs || 'vendor/pineapple_GKI.config vendor/peridot_GKI.config' }}
   CLANG_BRANCH: ${{ inputs.clang_branch || 'main-kernel-build-2024' }}
@@ -102,6 +114,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          repository: ${{ env.KERNEL_REPO }}
+          ref: ${{ env.KERNEL_BRANCH }}
+          token: ${{ secrets.KERNEL_REPO_TOKEN || github.token }}
           fetch-depth: 1
           sparse-checkout: arch/arm64/configs
           persist-credentials: false
@@ -161,8 +176,19 @@ jobs:
 
       - uses: actions/checkout@v4
         with:
+          repository: ${{ env.KERNEL_REPO }}
+          ref: ${{ env.KERNEL_BRANCH }}
+          token: ${{ secrets.KERNEL_REPO_TOKEN || github.token }}
           fetch-depth: 1
           persist-credentials: false
+
+      - name: Record kernel commit
+        run: |
+          set -euo pipefail
+          sha="$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)"
+          echo "KERNEL_SHA=$sha" >> "$GITHUB_ENV"
+          echo "kernel source: $KERNEL_REPO @ $KERNEL_BRANCH ($sha)"
+          echo "### Kernel source: \`$KERNEL_REPO\` @ \`$KERNEL_BRANCH\` (\`${sha:0:12}\`)" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Parse variant
         run: |
@@ -415,7 +441,7 @@ jobs:
 
           cp "$OUT/arch/arm64/boot/Image" "$AK/Image"
 
-          NAME="${DEVICE}-${VARIANT}-$(date -u +%Y%m%d)-${GITHUB_SHA::7}"
+          NAME="${DEVICE}-${VARIANT}-$(date -u +%Y%m%d)-${KERNEL_SHA::7}"
           (cd "$AK" && zip -r9q "$DIST/$NAME.zip" . -x 'README.md' '*placeholder')
           gzip -c "$OUT/.config" > "$DIST/config-$VARIANT.gz"
 
@@ -428,7 +454,7 @@ jobs:
             fi
             echo "clang:          $(clang --version | head -n1)"
             echo "lto:            $LTO"
-            echo "kernel source:  $GITHUB_REPOSITORY@${GITHUB_SHA:0:12}"
+            echo "kernel source:  $KERNEL_REPO @ $KERNEL_BRANCH (${KERNEL_SHA:0:12})"
           } > "$DIST/buildinfo-$VARIANT.txt"
           cat "$DIST/buildinfo-$VARIANT.txt"
           ls -lh "$DIST"
