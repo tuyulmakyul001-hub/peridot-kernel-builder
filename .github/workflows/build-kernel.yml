@@ -1,1175 +1,491 @@
-name: Build POCO F6 (peridot) LineageOS 24.0 Kernel
+# Save as .github/workflows/build-kernel.yml in hoshikv/kernel_xiaomi_sm8635
+#
+# Builds the kernel Image + an AnyKernel3 zip for each root variant:
+#   ksunext, ksunext-susfs, sukisu-nova, sukisu-nova-susfs, bakasu, bakasu-susfs
+#
+# Run it from Actions -> "Build kernel (peridot / SM8635)" -> Run workflow.
+
+name: Build kernel (peridot / SM8635)
 
 on:
   workflow_dispatch:
     inputs:
-      runner:
-        description: "Build runner (self-hosted = your PC WSL2; ubuntu-latest = GitHub cloud)"
-        required: true
+      variant:
+        description: Root variant to build
         type: choice
-        default: "self-hosted"
+        default: all
         options:
-          - self-hosted
-          - ubuntu-latest
-      kernel_repo:
-        description: "Public GitHub kernel repo (owner/repo)"
-        required: true
-        type: string
-        default: "tuyulmakyul001-hub/android_kernel_xiaomi_sm8635"
-      kernel_branch:
-        description: "Kernel repository branch to build"
-        required: true
-        type: string
-        default: "lineage-24.0"
-      root_variant:
-        description: "Root integration variant"
-        required: true
-        type: choice
-        default: "none"
-        options:
-          - none
-          - kernelsu-next
-          - kernelsu-next-susfs
+          - all
+          - ksunext
+          - ksunext-susfs
           - sukisu-nova
           - sukisu-nova-susfs
-          - sukisu-nova-susfs-kpm
           - bakasu
           - bakasu-susfs
-      ksu_ref:
-        description: "Optional KernelSU-Next branch or tag (blank = documented default)"
-        required: false
-        type: string
+      release:
+        description: Publish the zips as a GitHub release
+        type: boolean
+        default: false
+      lto:
+        description: Clang LTO mode
+        type: choice
+        default: thin
+        options:
+          - thin
+          - full
+          - none
+      susfs_ref:
+        description: "SUSFS branch, tag or commit (gitlab.com/simonpunk/susfs4ksu)"
+        default: gki-android14-6.1
+      ksunext_ref:
+        description: "KernelSU-Next ref (KernelSU-Next/KernelSU-Next), non-SUSFS build"
+        default: dev
+      ksunext_susfs_ref:
+        description: "KernelSU-Next ref with SUSFS built in (pershoot/KernelSU-Next)"
+        default: dev-susfs
+      nova_ref:
+        description: "SukiSU Nova ref, non-SUSFS build"
+        default: main
+      nova_susfs_ref:
+        description: "SukiSU Nova ref, SUSFS build (blank = builtin-new, falling back to builtin)"
         default: ""
-      local_version:
-        description: "Optional kernel name suffix (blank = none)"
-        required: false
-        type: string
-        default: ""
+      bakasu_ref:
+        description: "BakaSU ref (Baka-SU/BakaSU), both builds"
+        default: main
+      defconfig:
+        description: Base defconfig under arch/arm64/configs
+        default: gki_defconfig
+      extra_configs:
+        description: "Space-separated config fragments, relative to arch/arm64/configs"
+        default: "vendor/pineapple_GKI.config vendor/peridot_GKI.config"
+      clang_branch:
+        description: "AOSP prebuilts/clang branch"
+        default: main-kernel-build-2024
       clang_version:
-        description: "Optional AOSP Clang override (e.g. r522817, r530567, r547379; blank = tree default)"
-        required: false
-        type: string
-        default: ""
-      tcp_congestion:
-        description: "Default TCP congestion control (stock, BBR, or KMI-safe BBRv3)"
-        required: true
-        type: choice
-        default: "stock"
-        options:
-          - stock
-          - bbr
-          - bbr3
-      optimize_level:
-        description: "Compiler optimization level (O2 default or O3)"
-        required: true
-        type: choice
-        default: "O2"
-        options:
-          - O2
-          - O3
-      enable_mlgo:
-        description: "Enable MLGO (ML-guided register allocation, if supported by Clang)"
-        required: false
-        type: boolean
-        default: true
-      io_scheduler:
-        description: "Extra I/O scheduler to integrate/enable (all = ADIOS + CPQ + Kyber + BFQ)"
-        required: false
-        type: choice
-        default: "stock"
-        options:
-          - stock
-          - adios
-          - cpq
-          - kyber
-          - bfq
-          - all
-      bore_scheduler:
-        description: "KMI-safe BORE CPU scheduler on 6.1 (requires patches/bore-6.1-kmi-safe.patch)"
-        required: false
-        type: choice
-        default: "off"
-        options:
-          - "off"
-          - "boot-on"
-          - "boot-off"
-      enable_baseband_guard:
-        description: "Enable Baseband-guard LSM (boot/recovery stay writable)"
-        required: false
-        type: boolean
-        default: false
-      enable_droidspaces:
-        description: "Enable Droidspaces container support (SYSVIPC/IPC/PID + GKI kABI patch)"
-        required: false
-        type: boolean
-        default: false
-      enable_unicode_fix:
-        description: "Apply 6.1 Unicode zero-width path bypass fix"
-        required: false
-        type: boolean
-        default: false
-      enable_mglru:
-        description: "Enable Multi-Gen LRU (MGLRU) at boot (skips if already set in source)"
-        required: false
-        type: boolean
-        default: true
-      enable_cpu_tune:
-        description: "Tune compiler for SM8635 (-mtune=cortex-a720, requires Clang 18+)"
-        required: false
-        type: boolean
-        default: true
-      enable_lazy_rcu:
-        description: "Enable Lazy RCU at boot for idle battery life (skips if already set or unsupported)"
-        required: false
-        type: boolean
-        default: true
-      net_qdisc:
-        description: "Network qdisc config (fq = FQ default; fq-cake = FQ default + CAKE available)"
-        required: false
-        type: choice
-        default: "fq-cake"
-        options:
-          - stock
-          - fq
-          - fq-cake
-      enable_hz_300:
-        description: "Set kernel timer tick to 300 Hz for 60/120 Hz pacing (skips if already 300 Hz)"
-        required: false
-        type: boolean
-        default: false
+        description: "AOSP clang directory inside that branch"
+        default: r510928
 
 permissions:
   contents: read
 
+concurrency:
+  group: kernel-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  DEVICE: peridot
+  DEFCONFIG: ${{ inputs.defconfig || 'gki_defconfig' }}
+  EXTRA_CONFIGS: ${{ inputs.extra_configs || 'vendor/pineapple_GKI.config vendor/peridot_GKI.config' }}
+  CLANG_BRANCH: ${{ inputs.clang_branch || 'main-kernel-build-2024' }}
+  CLANG_VERSION: ${{ inputs.clang_version || 'r510928' }}
+  LTO: ${{ inputs.lto || 'thin' }}
+  SUSFS_REF: ${{ inputs.susfs_ref || 'gki-android14-6.1' }}
+  KSUN_REF: ${{ inputs.ksunext_ref || 'dev' }}
+  KSUN_SUSFS_REF: ${{ inputs.ksunext_susfs_ref || 'dev-susfs' }}
+  NOVA_REF: ${{ inputs.nova_ref || 'main' }}
+  NOVA_SUSFS_REF: ${{ inputs.nova_susfs_ref }}
+  BAKASU_REF: ${{ inputs.bakasu_ref || 'main' }}
+
 jobs:
-  build-kernel:
-    runs-on: ${{ inputs.runner }}
-    timeout-minutes: 180
-    defaults:
-      run:
-        shell: bash
-
+  # ---------------------------------------------------------------------------
+  # Fast sanity check (fails in ~1 minute instead of after a toolchain download)
+  # and builds the variant matrix.
+  # ---------------------------------------------------------------------------
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
     steps:
-      # Free up disk space on the GitHub-hosted runner before cloning and compiling
-      - name: Free up disk space
-        if: ${{ inputs.runner != 'self-hosted' }}
-        run: |
-          set -euxo pipefail
-          df -h
-          sudo rm -rf \
-            /usr/share/dotnet \
-            /usr/local/lib/android \
-            /opt/ghc \
-            /opt/hostedtoolcache/CodeQL
-          df -h
-
-      # Install required host tools, compiler helpers, ccache, pahole (dwarves), gawk, and zip utilities
-      - name: Install build dependencies
-        if: ${{ inputs.runner != 'self-hosted' }}
-        run: |
-          set -euxo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            bc \
-            binutils \
-            bison \
-            build-essential \
-            ccache \
-            cpio \
-            curl \
-            dwarves \
-            flex \
-            gawk \
-            git \
-            libelf-dev \
-            libncurses-dev \
-            libssl-dev \
-            patch \
-            python3 \
-            tar \
-            xz-utils \
-            zip \
-            zstd
-          pahole --version
-
-      # Check out this standalone builder repository (scripts, AnyKernel3 config, and local patches)
-      - name: Checkout builder files
-        uses: actions/checkout@v6
+      - uses: actions/checkout@v4
         with:
-          path: builder
           fetch-depth: 1
+          sparse-checkout: arch/arm64/configs
+          persist-credentials: false
 
-      # Shallow-clone your public kernel fork on the selected LineageOS 24.0 branch
-      - name: Clone kernel source
-        env:
-          KERNEL_REPO: ${{ inputs.kernel_repo }}
-          KERNEL_BRANCH: ${{ inputs.kernel_branch }}
+      - name: Check defconfig and fragments exist
         run: |
-          set -euxo pipefail
-          if [[ ! "${KERNEL_REPO}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
-            echo "::error::kernel_repo must be in 'owner/repo' format."
-            exit 1
-          fi
-          rm -rf kernel artifacts build.log
-          git clone --depth=1 --single-branch --branch "${KERNEL_BRANCH}" \
-            "https://github.com/${KERNEL_REPO}.git" \
-            kernel
-
-      # Verify kernel version (6.1), required config files, Clang version (or override), and output naming metadata
-      - name: Inspect kernel tree and compute build metadata
-        env:
-          ROOT_VARIANT: ${{ inputs.root_variant }}
-          RAW_LOCAL_VERSION: ${{ inputs.local_version }}
-          RAW_CLANG_VERSION: ${{ inputs.clang_version }}
-          TCP_CONGESTION: ${{ inputs.tcp_congestion }}
-          OPTIMIZE_LEVEL: ${{ inputs.optimize_level }}
-          ENABLE_MLGO: ${{ inputs.enable_mlgo }}
-          IO_SCHEDULER: ${{ inputs.io_scheduler }}
-          BORE_SCHEDULER: ${{ inputs.bore_scheduler }}
-          ENABLE_BASEBAND_GUARD: ${{ inputs.enable_baseband_guard }}
-          ENABLE_DROIDSPACES: ${{ inputs.enable_droidspaces }}
-          ENABLE_UNICODE_FIX: ${{ inputs.enable_unicode_fix }}
-          ENABLE_MGLRU: ${{ inputs.enable_mglru }}
-          ENABLE_CPU_TUNE: ${{ inputs.enable_cpu_tune }}
-          ENABLE_LAZY_RCU: ${{ inputs.enable_lazy_rcu }}
-          NET_QDISC: ${{ inputs.net_qdisc }}
-          ENABLE_HZ_300: ${{ inputs.enable_hz_300 }}
-        run: |
-          set -euxo pipefail
-          cd kernel
-
-          VERSION="$(awk -F '=' '/^VERSION[[:space:]]*=/ {gsub(/[[:space:]]/, "", $2); print $2; exit}' Makefile)"
-          PATCHLEVEL="$(awk -F '=' '/^PATCHLEVEL[[:space:]]*=/ {gsub(/[[:space:]]/, "", $2); print $2; exit}' Makefile)"
-          SUBLEVEL="$(awk -F '=' '/^SUBLEVEL[[:space:]]*=/ {gsub(/[[:space:]]/, "", $2); print $2; exit}' Makefile)"
-          echo "Detected kernel version: ${VERSION}.${PATCHLEVEL}.${SUBLEVEL}"
-          test "${VERSION}" = "6"
-          test "${PATCHLEVEL}" = "1"
-
-          test -f arch/arm64/configs/gki_defconfig
-          test -f arch/arm64/configs/vendor/pineapple_GKI.config
-          test -f arch/arm64/configs/vendor/peridot_GKI.config
-
-          test -f build.config.constants
-          TREE_CLANG_VERSION="$(awk -F '=' '/^CLANG_VERSION=/ {print $2; exit}' build.config.constants)"
-          test -n "${TREE_CLANG_VERSION}"
-
-          TRIMMED_CLANG="${RAW_CLANG_VERSION// /}"
-          TRIMMED_CLANG="${TRIMMED_CLANG#clang-}"
-          if [ -n "${TRIMMED_CLANG}" ]; then
-            if [[ ! "${TRIMMED_CLANG}" =~ ^[A-Za-z0-9._-]+$ ]]; then
-              echo "::error::clang_version may only contain letters, numbers, dots, underscores, and hyphens (for example r530567)."
-              exit 1
-            fi
-            CLANG_VERSION="${TRIMMED_CLANG}"
-            echo "Using overridden CLANG_VERSION=${CLANG_VERSION} (tree default: ${TREE_CLANG_VERSION})"
-          else
-            CLANG_VERSION="${TREE_CLANG_VERSION}"
-            echo "Using tree default CLANG_VERSION=${CLANG_VERSION}"
-          fi
-
-          SHORT_COMMIT="$(git rev-parse --short=7 HEAD)"
-          BUILD_DATE="$(date -u +%Y%m%d)"
-
-          LOCAL_SUFFIX="${RAW_LOCAL_VERSION#-}"
-          if [ -n "${LOCAL_SUFFIX}" ]; then
-            if [[ ! "${LOCAL_SUFFIX}" =~ ^[A-Za-z0-9._-]+$ ]]; then
-              echo "::error::local_version may only contain letters, numbers, dots, underscores, and hyphens."
-              exit 1
-            fi
-            KERNEL_NAME="peridot-los24-${LOCAL_SUFFIX}"
-          else
-            KERNEL_NAME="peridot-los24"
-          fi
-
-          FEATURE_TAG="tcp-${TCP_CONGESTION}-opt-${OPTIMIZE_LEVEL}-mlgo-${ENABLE_MLGO}-io-${IO_SCHEDULER}-bore-${BORE_SCHEDULER}-bbg-${ENABLE_BASEBAND_GUARD}-ds-${ENABLE_DROIDSPACES}-uni-${ENABLE_UNICODE_FIX}-mglru-${ENABLE_MGLRU}-tune-${ENABLE_CPU_TUNE}-lrcu-${ENABLE_LAZY_RCU}-qdisc-${NET_QDISC}-hz300-${ENABLE_HZ_300}"
-          ZIP_NAME="${KERNEL_NAME}-${ROOT_VARIANT}-${BUILD_DATE}-${SHORT_COMMIT}.zip"
-
-          {
-            echo "KERNEL_VERSION=${VERSION}.${PATCHLEVEL}.${SUBLEVEL}"
-            echo "CLANG_VERSION=${CLANG_VERSION}"
-            echo "SHORT_COMMIT=${SHORT_COMMIT}"
-            echo "BUILD_DATE=${BUILD_DATE}"
-            echo "LOCAL_SUFFIX=${LOCAL_SUFFIX}"
-            echo "KERNEL_NAME=${KERNEL_NAME}"
-            echo "FEATURE_TAG=${FEATURE_TAG}"
-            echo "ZIP_NAME=${ZIP_NAME}"
-          } >> "${GITHUB_ENV}"
-
-      # Cache AOSP Clang only on cloud runners (self-hosted keeps it permanently in ~/toolchains)
-      - name: Cache AOSP Clang/LLVM toolchain
-        if: ${{ inputs.runner != 'self-hosted' }}
-        id: cache-clang
-        uses: actions/cache@v5
-        with:
-          path: ${{ runner.temp }}/clang
-          key: aosp-clang-${{ env.CLANG_VERSION }}
-
-      # Download and verify AOSP Clang/LLVM only if missing locally, then add it to PATH
-      - name: Download AOSP Clang/LLVM toolchain
-        env:
-          RUNNER_TYPE: ${{ inputs.runner }}
-          CLANG_CACHE_HIT: ${{ steps.cache-clang.outputs.cache-hit }}
-        run: |
-          set -euxo pipefail
-          if [ "${RUNNER_TYPE}" = "self-hosted" ]; then
-            CLANG_DIR="${HOME}/toolchains/clang-${CLANG_VERSION}"
-          else
-            CLANG_DIR="${RUNNER_TEMP}/clang"
-          fi
-
-          if [ ! -x "${CLANG_DIR}/bin/clang" ]; then
-            rm -rf "${CLANG_DIR}"
-            mkdir -p "${CLANG_DIR}"
-            DOWNLOADED=0
-            for REF in refs/heads/main refs/heads/main-kernel refs/heads/android14-release; do
-              URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/${REF}/clang-${CLANG_VERSION}.tar.gz"
-              for ATTEMPT in 1 2 3; do
-                rm -f "${RUNNER_TEMP}/clang.tar.gz"
-                if curl -fSL --retry 3 --retry-delay 5 "${URL}" -o "${RUNNER_TEMP}/clang.tar.gz" && gzip -t "${RUNNER_TEMP}/clang.tar.gz"; then
-                  echo "Downloaded and verified clang-${CLANG_VERSION} from ${REF} (attempt ${ATTEMPT})"
-                  DOWNLOADED=1
-                  break 2
-                fi
-                echo "::warning::Download or gzip check failed for ${REF} (attempt ${ATTEMPT}/3); retrying..."
-                sleep 5
-              done
-            done
-            if [ "${DOWNLOADED}" -ne 1 ]; then
-              echo "::error::Could not download a valid clang-${CLANG_VERSION} archive from AOSP."
-              exit 1
-            fi
-            tar -xzf "${RUNNER_TEMP}/clang.tar.gz" -C "${CLANG_DIR}"
-            rm -f "${RUNNER_TEMP}/clang.tar.gz"
-          else
-            echo "Using saved clang-${CLANG_VERSION} from ${CLANG_DIR}"
-          fi
-          "${CLANG_DIR}/bin/clang" --version
-          echo "${CLANG_DIR}/bin" >> "${GITHUB_PATH}"
-
-      # Prepare compiler flags for O2/O3 and probe Clang at -O2 for MLGO register allocation support
-      - name: Prepare compiler flags (O2/O3 and MLGO)
-        env:
-          OPTIMIZE_LEVEL: ${{ inputs.optimize_level }}
-          ENABLE_MLGO: ${{ inputs.enable_mlgo }}
-          ENABLE_CPU_TUNE: ${{ inputs.enable_cpu_tune }}
-        run: |
-          set -euxo pipefail
-          EXTRA_KCFLAGS=""
-
-          if [ "${OPTIMIZE_LEVEL}" = "O3" ]; then
-            EXTRA_KCFLAGS="${EXTRA_KCFLAGS} -O3"
-          fi
-
-          if [ "${ENABLE_MLGO}" = "true" ]; then
-            if printf 'int mlgo_probe(int a, int b) { return a + b; }\n' \
-              | clang --target=aarch64-linux-gnu -O2 -mllvm -regalloc-enable-advisor=release -x c -c - -o /dev/null 2>"${RUNNER_TEMP}/mlgo_probe.err"; then
-              EXTRA_KCFLAGS="${EXTRA_KCFLAGS} -mllvm -regalloc-enable-advisor=release"
-              echo "MLGO regalloc advisor is supported by clang-${CLANG_VERSION} and has been enabled."
+          set -euo pipefail
+          dir=arch/arm64/configs
+          missing=0
+          for f in "$DEFCONFIG" $EXTRA_CONFIGS; do
+            if [ -f "$dir/$f" ]; then
+              echo "ok:      $dir/$f"
             else
-              echo "::warning::clang-${CLANG_VERSION} rejected -mllvm -regalloc-enable-advisor=release (no MLGO model compiled into this prebuilt); skipping MLGO."
-              cat "${RUNNER_TEMP}/mlgo_probe.err"
-            fi
-          fi
-          if [ "${ENABLE_CPU_TUNE}" = "true" ]; then
-            if printf 'int tune_probe(int a, int b) { return a + b; }\n' \
-              | clang --target=aarch64-linux-gnu -O2 -mtune=cortex-a720 -x c -c - -o /dev/null 2>"${RUNNER_TEMP}/tune_probe.err"; then
-              EXTRA_KCFLAGS="${EXTRA_KCFLAGS} -mtune=cortex-a720"
-              echo "SM8635 tuning (-mtune=cortex-a720) is supported by clang-${CLANG_VERSION} and has been enabled."
-            else
-              echo "::warning::clang-${CLANG_VERSION} does not support -mtune=cortex-a720 (requires Clang 18+); skipping CPU tune."
-              cat "${RUNNER_TEMP}/tune_probe.err"
-            fi
-          fi
-          EXTRA_KCFLAGS="${EXTRA_KCFLAGS# }"
-          echo "Effective EXTRA_KCFLAGS='${EXTRA_KCFLAGS}'"
-          echo "EXTRA_KCFLAGS=${EXTRA_KCFLAGS}" >> "${GITHUB_ENV}"
-
-      # Restore and persist ccache between workflow runs
-      - name: Cache ccache
-        uses: actions/cache@v5
-        with:
-          path: ~/.ccache
-          key: ccache-${{ env.CLANG_VERSION }}-${{ inputs.kernel_branch }}-${{ inputs.root_variant }}-${{ env.FEATURE_TAG }}-${{ env.SHORT_COMMIT }}
-          restore-keys: |
-            ccache-${{ env.CLANG_VERSION }}-${{ inputs.kernel_branch }}-${{ inputs.root_variant }}-${{ env.FEATURE_TAG }}-
-            ccache-${{ env.CLANG_VERSION }}-${{ inputs.kernel_branch }}-${{ inputs.root_variant }}-
-            ccache-${{ env.CLANG_VERSION }}-${{ inputs.kernel_branch }}-
-
-      # Set ccache size limits and zero out per-run statistics
-      - name: Configure ccache
-        run: |
-          set -euxo pipefail
-          ccache --set-config=max_size=4G
-          ccache --set-config=compression=true
-          ccache -z
-
-      # Integrate selected root solution (KernelSU-Next, SukiSU-Nova, or BakaSU)
-      - name: Integrate root solution
-        if: ${{ inputs.root_variant != 'none' }}
-        env:
-          ROOT_VARIANT: ${{ inputs.root_variant }}
-          KSU_REF: ${{ inputs.ksu_ref }}
-        run: |
-          set -euxo pipefail
-          cd kernel
-
-          case "${ROOT_VARIANT}" in
-            kernelsu-next)
-              curl -fLSs \
-                "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" \
-                -o "${RUNNER_TEMP}/ksun-setup.sh"
-              if [ -n "${KSU_REF}" ]; then
-                bash "${RUNNER_TEMP}/ksun-setup.sh" "${KSU_REF}"
-              else
-                bash "${RUNNER_TEMP}/ksun-setup.sh"
-              fi
-              ;;
-            kernelsu-next-susfs)
-              REF="${KSU_REF:-dev-susfs}"
-              curl -fLSs \
-                "https://raw.githubusercontent.com/pershoot/KernelSU-Next/refs/heads/dev-susfs/kernel/setup.sh" \
-                -o "${RUNNER_TEMP}/ksun-susfs-setup.sh"
-              bash "${RUNNER_TEMP}/ksun-susfs-setup.sh" "${REF}"
-              ;;
-            sukisu-nova)
-              REF="${KSU_REF:-main}"
-              curl -fLSs \
-                "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU-Nova/main/kernel/setup.sh" \
-                -o "${RUNNER_TEMP}/sukisu-nova-setup.sh"
-              bash "${RUNNER_TEMP}/sukisu-nova-setup.sh" "${REF}"
-              ;;
-            sukisu-nova-susfs|sukisu-nova-susfs-kpm)
-              REF="${KSU_REF:-builtin}"
-              curl -fLSs \
-                "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU-Nova/main/kernel/setup.sh" \
-                -o "${RUNNER_TEMP}/sukisu-nova-setup.sh"
-              bash "${RUNNER_TEMP}/sukisu-nova-setup.sh" "${REF}"
-              ;;
-            bakasu|bakasu-susfs)
-              curl -fLSs \
-                "https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh" \
-                -o "${RUNNER_TEMP}/bakasu-setup.sh"
-              if [ -n "${KSU_REF}" ]; then
-                bash "${RUNNER_TEMP}/bakasu-setup.sh" "${KSU_REF}"
-              else
-                bash "${RUNNER_TEMP}/bakasu-setup.sh"
-              fi
-              ;;
-            *)
-              echo "::error::Unsupported root_variant: ${ROOT_VARIANT}"
-              exit 1
-              ;;
-          esac
-
-          test -f drivers/kernelsu/Kconfig
-
-      # Strictly dry-run and apply simonpunk SUSFS gki-android14-6.1 patches (auto-skipping fs/proc/bootconfig.c if already patched/modified)
-      - name: Apply SUSFS kernel patches (gki-android14-6.1)
-        if: ${{ contains(inputs.root_variant, '-susfs') }}
-        run: |
-          set -euxo pipefail
-          chmod +x "${GITHUB_WORKSPACE}/builder/scripts/apply_patch_strict.sh"
-          cd kernel
-
-          rm -rf "${RUNNER_TEMP}/susfs4ksu"
-          git clone --depth=1 --single-branch -b gki-android14-6.1 \
-            https://gitlab.com/simonpunk/susfs4ksu.git \
-            "${RUNNER_TEMP}/susfs4ksu"
-
-          cp -v "${RUNNER_TEMP}/susfs4ksu/kernel_patches/fs/"* fs/
-          cp -v "${RUNNER_TEMP}/susfs4ksu/kernel_patches/include/linux/"* include/linux/
-
-          SUSFS_PATCH="${RUNNER_TEMP}/susfs4ksu/kernel_patches/50_add_susfs_in_gki-android14-6.1.patch"
-          BOOTCONFIG_PATCH="${RUNNER_TEMP}/susfs_bootconfig_only.patch"
-          FILTERED_PATCH="${RUNNER_TEMP}/50_add_susfs_no_bootconfig.patch"
-
-          python3 - "${SUSFS_PATCH}" "${BOOTCONFIG_PATCH}" "${FILTERED_PATCH}" <<'PY'
-          import pathlib, sys
-
-          lines = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8", errors="surrogateescape").splitlines(keepends=True)
-          has_diff = any(l.startswith("diff ") for l in lines)
-
-          blocks, cur = [], []
-          for i, l in enumerate(lines):
-              is_new = l.startswith("diff ") if has_diff else (
-                  l.startswith("--- ") and i + 1 < len(lines) and lines[i + 1].startswith("+++ ")
-              )
-              if is_new and cur:
-                  blocks.append("".join(cur))
-                  cur = []
-              cur.append(l)
-          if cur:
-              blocks.append("".join(cur))
-
-          is_bc = lambda b: any("fs/proc/bootconfig.c" in h for h in b.splitlines()[:5])
-          pathlib.Path(sys.argv[2]).write_text("".join(b for b in blocks if is_bc(b)), encoding="utf-8", errors="surrogateescape")
-          pathlib.Path(sys.argv[3]).write_text("".join(b for b in blocks if not is_bc(b)), encoding="utf-8", errors="surrogateescape")
-          PY
-
-          PATCH_TO_APPLY="${SUSFS_PATCH}"
-          if [ -f fs/proc/bootconfig.c ] && grep -q "CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG" fs/proc/bootconfig.c; then
-            echo "::notice::fs/proc/bootconfig.c already has SUSFS hook; skipping bootconfig hunk."
-            PATCH_TO_APPLY="${FILTERED_PATCH}"
-          elif [ -s "${BOOTCONFIG_PATCH}" ] && ! patch --batch --forward --dry-run -p1 -i "${BOOTCONFIG_PATCH}" >/dev/null 2>&1; then
-            echo "::notice::fs/proc/bootconfig.c is already modified/patched; skipping bootconfig hunk."
-            PATCH_TO_APPLY="${FILTERED_PATCH}"
-          fi
-
-          "${GITHUB_WORKSPACE}/builder/scripts/apply_patch_strict.sh" "${PATCH_TO_APPLY}"
-
-          rm -fv \
-            android/abi_gki_protected_exports_aarch64 \
-            android/abi_gki_protected_exports_x86_64
-
-      # Dry-run and apply local Linux 6.1 ADIOS I/O scheduler patch
-      - name: Apply ADIOS I/O scheduler patch (6.1)
-        if: ${{ inputs.io_scheduler == 'adios' || inputs.io_scheduler == 'all' }}
-        run: |
-          set -euxo pipefail
-          chmod +x "${GITHUB_WORKSPACE}/builder/scripts/apply_patch_strict.sh"
-          ADIOS_PATCH="${GITHUB_WORKSPACE}/builder/patches/adios-6.1.patch"
-          if [ ! -f "${ADIOS_PATCH}" ]; then
-            echo "::error::Missing patches/adios-6.1.patch in your builder repository. Add a verified Linux 6.1 ADIOS patch there before selecting io_scheduler=adios or all."
-            exit 1
-          fi
-
-          cd kernel
-          "${GITHUB_WORKSPACE}/builder/scripts/apply_patch_strict.sh" "${ADIOS_PATCH}"
-
-          ADIOS_SYM="$(git diff -U0 -- block/Kconfig* | awk '/^\+config[[:space:]]+(MQ_)?IOSCHED_ADIOS$/ {print $2; exit}')"
-          if [ -z "${ADIOS_SYM}" ]; then
-            echo "::error::ADIOS patch applied, but no MQ_IOSCHED_ADIOS or IOSCHED_ADIOS symbol was found in block/Kconfig*."
-            exit 1
-          fi
-          echo "Detected ADIOS Kconfig symbol: ${ADIOS_SYM}"
-          echo "ADIOS_CONFIG_SYM=${ADIOS_SYM}" >> "${GITHUB_ENV}"
-      
-      # Integrate CPQ I/O scheduler (Rasenkai/CPQ_IOSched) only if not already present in kernel source
-      - name: Integrate CPQ I/O scheduler (6.1)
-        if: ${{ inputs.io_scheduler == 'cpq' || inputs.io_scheduler == 'all' }}
-        run: |
-          set -euxo pipefail
-          cd kernel
-
-          if grep -qE '^config[[:space:]]+(MQ_)?IOSCHED_CPQ$' block/Kconfig* || compgen -G 'block/*cpq*.c' >/dev/null; then
-            echo "Discarding CPQ integration: CPQ I/O scheduler is already present in kernel source."
-            exit 0
-          fi
-
-          git clone --depth=1 --single-branch \
-            https://github.com/Rasenkai/CPQ_IOSched.git \
-            "${RUNNER_TEMP}/CPQ_IOSched"
-
-          CPQ_SRC="$(find "${RUNNER_TEMP}/CPQ_IOSched" -maxdepth 3 -type f -name 'cpq*.c' | head -n 1)"
-          if [ -z "${CPQ_SRC}" ]; then
-            echo "::error::Could not locate cpq-iosched.c inside Rasenkai/CPQ_IOSched."
-            exit 1
-          fi
-
-          cp -v "${CPQ_SRC}" block/cpq-iosched.c
-
-          if ! grep -q 'CONFIG_MQ_IOSCHED_CPQ' block/Makefile; then
-            echo 'obj-$(CONFIG_MQ_IOSCHED_CPQ) += cpq-iosched.o' >> block/Makefile
-          fi
-
-          python3 - <<'PY'
-          from pathlib import Path
-
-          kconfig = Path("block/Kconfig.iosched")
-          text = kconfig.read_text()
-          entry = """
-          config MQ_IOSCHED_CPQ
-          \ttristate "CPQ I/O scheduler"
-          \tdefault n
-          \thelp
-          \t  Custom Priority Queue (CPQ) blk-mq I/O scheduler.
-
-          """
-          idx = text.rfind("endmenu")
-          if idx == -1:
-              raise SystemExit("Could not find endmenu in block/Kconfig.iosched")
-          kconfig.write_text(text[:idx] + entry + text[idx:])
-          PY
-
-          grep -q '^config MQ_IOSCHED_CPQ$' block/Kconfig.iosched
-          echo "CPQ_CONFIG_SYM=MQ_IOSCHED_CPQ" >> "${GITHUB_ENV}"    
-
-      # Dry-run and apply local KMI-safe Linux 6.1 BORE scheduler patch and set sched_bore boot default
-      - name: Apply KMI-safe BORE scheduler patch (6.1)
-        if: ${{ inputs.bore_scheduler == 'boot-on' || inputs.bore_scheduler == 'boot-off' }}
-        env:
-          BORE_SCHEDULER: ${{ inputs.bore_scheduler }}
-        run: |
-          set -euxo pipefail
-          chmod +x "${GITHUB_WORKSPACE}/builder/scripts/apply_patch_strict.sh"
-          BORE_PATCH="${GITHUB_WORKSPACE}/builder/patches/bore-6.1-kmi-safe.patch"
-          if [ ! -f "${BORE_PATCH}" ]; then
-            echo "::error::Missing patches/bore-6.1-kmi-safe.patch in your builder repository. Add a verified KMI-safe Linux 6.1 BORE patch there before enabling enable_bore."
-            exit 1
-          fi
-
-          cd kernel
-          "${GITHUB_WORKSPACE}/builder/scripts/apply_patch_strict.sh" "${BORE_PATCH}"
-
-          BORE_SYM="$(git diff -U0 -- init/Kconfig kernel/Kconfig* | awk '/^\+config[[:space:]]+SCHED_BORE$/ {print $2; exit}')"
-          if [ -z "${BORE_SYM}" ]; then
-            echo "::error::BORE patch applied, but no SCHED_BORE symbol was found in init/Kconfig or kernel/Kconfig*."
-            exit 1
-          fi
-          echo "Detected BORE Kconfig symbol: ${BORE_SYM}"
-          echo "BORE_CONFIG_SYM=${BORE_SYM}" >> "${GITHUB_ENV}"
-
-          DESIRED_BORE_VAL="1"
-          if [ "${BORE_SCHEDULER}" != "boot-on" ]; then
-            DESIRED_BORE_VAL="0"
-          fi
-
-          mapfile -t BORE_FILES < <(grep -rlE '\bsched_bore[[:space:]]*=[[:space:]]*[01];' kernel/sched/)
-          if [ "${#BORE_FILES[@]}" -ne 1 ]; then
-            echo "::error::Expected exactly 1 file initializing sched_bore in kernel/sched/, found ${#BORE_FILES[@]}."
-            exit 1
-          fi
-          BORE_SRC="${BORE_FILES[0]}"
-          sed -i -E "s/(\bsched_bore[[:space:]]*=[[:space:]]*)[01];/\1${DESIRED_BORE_VAL};/" "${BORE_SRC}"
-          grep -nE "\bsched_bore[[:space:]]*=[[:space:]]*${DESIRED_BORE_VAL};" "${BORE_SRC}"
-
-      # Integrate Baseband-guard LSM (vc-teahouse/Baseband-guard) and add it to security/Kconfig defaults
-      - name: Integrate Baseband-guard LSM
-        if: ${{ inputs.enable_baseband_guard }}
-        run: |
-          set -euxo pipefail
-          cd kernel
-          curl -fLSs \
-            "https://raw.githubusercontent.com/vc-teahouse/Baseband-guard/main/setup.sh" \
-            -o "${RUNNER_TEMP}/bbg-setup.sh"
-          bash "${RUNNER_TEMP}/bbg-setup.sh"
-          test -f security/baseband-guard/Kconfig
-
-          sed -i '/^config LSM$/,/^help$/{ /^[[:space:]]*default/ { /baseband_guard/! s/selinux/selinux,baseband_guard/ } }' security/Kconfig
-          grep -q 'baseband_guard' security/Kconfig
-
-      # Dry-run and apply the mandatory Droidspaces GKI SYSVIPC kABI padding patch (for kernels 5.4-6.6)
-      - name: Apply Droidspaces kABI padding patch
-        if: ${{ inputs.enable_droidspaces }}
-        run: |
-          set -euxo pipefail
-          chmod +x "${GITHUB_WORKSPACE}/builder/scripts/apply_patch_strict.sh"
-          git clone --depth=1 --single-branch \
-            https://github.com/ravindu644/Droidspaces-OSS.git \
-            "${RUNNER_TEMP}/Droidspaces-OSS"
-
-          PATCH_PATH="${RUNNER_TEMP}/Droidspaces-OSS/Documentation/resources/kernel-patches/GKI/below-kernel-6.12/001.GKI-below-6.12-fix_sysvipc_kabi_6_7_8.patch"
-          test -f "${PATCH_PATH}"
-
-          cd kernel
-          "${GITHUB_WORKSPACE}/builder/scripts/apply_patch_strict.sh" "${PATCH_PATH}"
-
-      # Dry-run and apply the 6.1 Unicode zero-width path bypass fix (gki_ptrace.patch omitted: already fixed in 6.1)
-      - name: Apply 6.1 Unicode path bypass fix
-        if: ${{ inputs.enable_unicode_fix }}
-        run: |
-          set -euxo pipefail
-          chmod +x "${GITHUB_WORKSPACE}/builder/scripts/apply_patch_strict.sh"
-          git clone --depth=1 --single-branch \
-            https://github.com/WildKernels/kernel_patches.git \
-            "${RUNNER_TEMP}/wild_kernel_patches"
-
-          UNICODE_PATCH="${RUNNER_TEMP}/wild_kernel_patches/common/unicode_bypass_fix_6.1+.patch"
-          test -f "${UNICODE_PATCH}"
-
-          cd kernel
-          "${GITHUB_WORKSPACE}/builder/scripts/apply_patch_strict.sh" "${UNICODE_PATCH}"
-
-      # Dry-run and apply local KMI-safe Linux 6.1 BBRv3 patch (discards if BBRv3 is already in source)
-      - name: Apply KMI-safe BBRv3 patch (6.1)
-        if: ${{ inputs.tcp_congestion == 'bbr3' }}
-        run: |
-          set -euxo pipefail
-          chmod +x "${GITHUB_WORKSPACE}/builder/scripts/apply_patch_strict.sh"
-          cd kernel
-
-          if grep -qE 'bbr_fast_ack_mode|bbr_inflight_hi|BBR_VERSION' net/ipv4/tcp_bbr*.c 2>/dev/null \
-            || grep -qE '^config TCP_CONG_BBR3$' net/ipv4/Kconfig; then
-            echo "Discarding BBRv3 patch: BBRv3 is already present in kernel source."
-          else
-            BBRV3_PATCH="${GITHUB_WORKSPACE}/builder/patches/bbrv3-6.1-kmi-safe.patch"
-            if [ ! -f "${BBRV3_PATCH}" ]; then
-              echo "::error::Missing patches/bbrv3-6.1-kmi-safe.patch in your builder repository. Add a KABI-compliant Linux 6.1 BBRv3 patch there before enabling enable_bbrv3."
-              exit 1
-            fi
-            "${GITHUB_WORKSPACE}/builder/scripts/apply_patch_strict.sh" "${BBRV3_PATCH}"
-          fi
-
-          if grep -qE '^config TCP_CONG_BBR3$' net/ipv4/Kconfig; then
-            echo "BBRV3_CONFIG_SYM=TCP_CONG_BBR3" >> "${GITHUB_ENV}"
-            echo "BBRV3_DEFAULT_SYM=DEFAULT_BBR3" >> "${GITHUB_ENV}"
-            echo "BBRV3_CONG_NAME=bbr3" >> "${GITHUB_ENV}"
-          else
-            echo "BBRV3_CONFIG_SYM=TCP_CONG_BBR" >> "${GITHUB_ENV}"
-            echo "BBRV3_DEFAULT_SYM=DEFAULT_BBR" >> "${GITHUB_ENV}"
-            echo "BBRV3_CONG_NAME=bbr" >> "${GITHUB_ENV}"
-          fi
-
-      # Merge gki_defconfig with SM8635/peridot vendor fragments and enable selected GKI-safe options
-      - name: Configure kernel (.config)
-        env:
-          ROOT_VARIANT: ${{ inputs.root_variant }}
-          TCP_CONGESTION: ${{ inputs.tcp_congestion }}
-          IO_SCHEDULER: ${{ inputs.io_scheduler }}
-          BORE_SCHEDULER: ${{ inputs.bore_scheduler }}
-          ENABLE_BASEBAND_GUARD: ${{ inputs.enable_baseband_guard }}
-          ENABLE_DROIDSPACES: ${{ inputs.enable_droidspaces }}
-          ENABLE_MGLRU: ${{ inputs.enable_mglru }}
-          ENABLE_LAZY_RCU: ${{ inputs.enable_lazy_rcu }}
-          NET_QDISC: ${{ inputs.net_qdisc }}
-          ENABLE_HZ_300: ${{ inputs.enable_hz_300 }}
-        run: |
-          set -euxo pipefail
-          cd kernel
-
-          MAKE_ARGS=(
-            O=out
-            ARCH=arm64
-            LLVM=1
-            LLVM_IAS=1
-            CC="ccache clang"
-            TARGET_PRODUCT=peridot
-          )
-          if [ -n "${LOCAL_SUFFIX:-}" ]; then
-            MAKE_ARGS+=(LOCALVERSION="-${LOCAL_SUFFIX}")
-          fi
-
-          make "${MAKE_ARGS[@]}" \
-            gki_defconfig \
-            vendor/pineapple_GKI.config \
-            vendor/peridot_GKI.config
-
-          # Root, SUSFS, and KPM options
-          if [ "${ROOT_VARIANT}" != "none" ]; then
-            ./scripts/config --file out/.config -e KSU
-
-            case "${ROOT_VARIANT}" in
-              *-susfs|*-susfs-kpm)
-                ./scripts/config --file out/.config -e KSU_SUSFS
-                for sym in \
-                  KSU_SUSFS_SUS_PATH \
-                  KSU_SUSFS_SUS_MOUNT \
-                  KSU_SUSFS_SUS_KSTAT \
-                  KSU_SUSFS_SPOOF_UNAME \
-                  KSU_SUSFS_ENABLE_LOG \
-                  KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
-                  KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
-                  KSU_SUSFS_OPEN_REDIRECT \
-                  KSU_SUSFS_SUS_MAP; do
-                  if grep -qE "^config ${sym}$" drivers/kernelsu/Kconfig; then
-                    ./scripts/config --file out/.config -e "${sym}"
-                  fi
-                done
-                ;;
-              *)
-                ./scripts/config --file out/.config -d KSU_SUSFS
-                ;;
-            esac
-
-            if [ "${ROOT_VARIANT}" = "sukisu-nova-susfs-kpm" ]; then
-              ./scripts/config --file out/.config \
-                -e KPM \
-                -e KALLSYMS \
-                -e KALLSYMS_ALL
-            elif [[ "${ROOT_VARIANT}" == sukisu-nova* ]]; then
-              ./scripts/config --file out/.config -d KPM
-            fi
-          fi
-
-          # TCP congestion control (BBR built-in as default)
-          if [ "${TCP_CONGESTION}" = "bbr" ]; then
-            ./scripts/config --file out/.config \
-              -e TCP_CONG_ADVANCED \
-              -e TCP_CONG_BBR \
-              -e NET_SCH_FQ \
-              -d DEFAULT_CUBIC \
-              -d DEFAULT_RENO \
-              -e DEFAULT_BBR \
-              --set-str DEFAULT_TCP_CONG bbr
-          fi
-
-          # ADIOS I/O scheduler
-          if [ "${IO_SCHEDULER}" = "adios" ] || [ "${IO_SCHEDULER}" = "all" ]; then
-            ./scripts/config --file out/.config -e "${ADIOS_CONFIG_SYM}"
-          fi
-
-          # BORE CPU scheduler
-          if [ "${BORE_SCHEDULER}" = "boot-on" ] || [ "${BORE_SCHEDULER}" = "boot-off" ]; then
-            ./scripts/config --file out/.config -e "${BORE_CONFIG_SYM}"
-          fi
-
-          # Baseband-guard LSM (keep boot and recovery writable, ensure CONFIG_LSM includes baseband_guard)
-          if [ "${ENABLE_BASEBAND_GUARD}" = "true" ]; then
-            ./scripts/config --file out/.config \
-              -e BBG \
-              -d BBG_BLOCK_BOOT \
-              -d BBG_BLOCK_RECOVERY
-            CUR_LSM="$(awk -F '=' '/^CONFIG_LSM=/ {gsub(/"/, "", $2); print $2; exit}' out/.config)"
-            if [ -n "${CUR_LSM}" ] && [[ ",${CUR_LSM}," != *",baseband_guard,"* ]]; then
-              ./scripts/config --file out/.config --set-str LSM "${CUR_LSM},baseband_guard"
-            fi
-          fi
-
-          # Droidspaces GKI ABI-safe container options (CFS_BANDWIDTH and CGROUP_PIDS omitted intentionally)
-          if [ "${ENABLE_DROIDSPACES}" = "true" ]; then
-            ./scripts/config --file out/.config \
-              -e SYSVIPC \
-              -e POSIX_MQUEUE \
-              -e IPC_NS \
-              -e PID_NS \
-              -e DEVTMPFS \
-              -e NETFILTER_XT_MATCH_ADDRTYPE \
-              -e USER_NS \
-              -e IP6_NF_NAT \
-              -e IP6_NF_TARGET_MASQUERADE \
-              -e MACVLAN \
-              -e IP_NF_TARGET_REJECT \
-              -e IP6_NF_TARGET_REJECT \
-              -e NETFILTER_XT_TARGET_LOG \
-              -e NETFILTER_XT_MATCH_RECENT \
-              -e IP_SET \
-              -e IP_SET_HASH_IP \
-              -e IP_SET_HASH_NET \
-              -e NETFILTER_XT_SET \
-              -e TMPFS_POSIX_ACL \
-              -e TMPFS_XATTR
-          fi
-
-          # Resolve all Kconfig dependencies
-          # Multi-Gen LRU (MGLRU) enabled at boot (skip if already set in source)
-          if [ "${ENABLE_MGLRU}" = "true" ]; then
-            for sym in LRU_GEN LRU_GEN_ENABLED; do
-              if grep -qE "^CONFIG_${sym}=y$" out/.config; then
-                echo "Skipping CONFIG_${sym}: already enabled in source config."
-              else
-                echo "Applying MGLRU tweak: CONFIG_${sym}=y"
-                ./scripts/config --file out/.config -e "${sym}"
-              fi
-            done
-          fi
-
-          # Ensure ThinLTO is active (prevents runner OOM if a kernel fork defaults to Full LTO)
-          if grep -qE '^CONFIG_LTO_CLANG_THIN=y$' out/.config; then
-            echo "CONFIG_LTO_CLANG_THIN=y already enabled in source config."
-          else
-            echo "Forcing ThinLTO (CONFIG_LTO_CLANG_THIN=y)"
-            ./scripts/config --file out/.config \
-              -d LTO_NONE \
-              -d LTO_CLANG_FULL \
-              -e LTO_CLANG_THIN
-          fi
-          # Lazy RCU active at boot (discard if already applied in source or unsupported by tree)
-          LAZY_RCU_SUPPORTED="false"
-          if [ "${ENABLE_LAZY_RCU}" = "true" ]; then
-            if grep -qE '^config RCU_LAZY$' kernel/rcu/Kconfig; then
-              LAZY_RCU_SUPPORTED="true"
-              if grep -qx 'CONFIG_RCU_LAZY=y' out/.config && ! grep -qx 'CONFIG_RCU_LAZY_DEFAULT_OFF=y' out/.config; then
-                echo "Skipping Lazy RCU: already enabled at boot in source config."
-              else
-                echo "Applying Lazy RCU tweak: CONFIG_RCU_LAZY=y, CONFIG_RCU_LAZY_DEFAULT_OFF=n"
-                ./scripts/config --file out/.config \
-                  -e RCU_LAZY \
-                  -d RCU_LAZY_DEFAULT_OFF
-              fi
-            else
-              echo "::warning::CONFIG_RCU_LAZY is not present in kernel/rcu/Kconfig; discarding Lazy RCU tweak."
-            fi
-          fi
-
-          # Fair Queue (fq) default network qdisc (discard if already applied in source)
-          if [ "${NET_QDISC}" = "fq" ] || [ "${NET_QDISC}" = "fq-cake" ]; then
-            if grep -qx 'CONFIG_DEFAULT_FQ=y' out/.config && grep -qx 'CONFIG_DEFAULT_NET_SCH="fq"' out/.config; then
-              echo "Skipping FQ default qdisc: already set to fq in source config."
-            else
-              echo "Applying FQ default qdisc tweak: CONFIG_NET_SCH_FQ=y, CONFIG_DEFAULT_FQ=y"
-              ./scripts/config --file out/.config \
-                -e NET_SCHED \
-                -e NET_SCH_FQ \
-                -d DEFAULT_FQ_CODEL \
-                -d DEFAULT_PFIFO_FAST \
-                -d DEFAULT_SFQ \
-                -e DEFAULT_FQ \
-                --set-str DEFAULT_NET_SCH fq
-            fi
-          fi
-
-          # 300 Hz kernel timer tick (discard if already 300 Hz in source)
-          if [ "${ENABLE_HZ_300}" = "true" ]; then
-            if grep -qx 'CONFIG_HZ_300=y' out/.config; then
-              echo "Skipping 300 Hz timer tick: CONFIG_HZ_300=y already enabled in source config."
-            else
-              echo "Applying 300 Hz timer tick tweak: CONFIG_HZ_300=y"
-              ./scripts/config --file out/.config \
-                -d HZ_100 \
-                -d HZ_250 \
-                -d HZ_1000 \
-                -e HZ_300
-            fi
-          fi
-          # Kyber I/O scheduler (discard if already enabled/module in source)
-          if [ "${IO_SCHEDULER}" = "kyber" ] || [ "${IO_SCHEDULER}" = "all" ]; then
-            if grep -qE '^CONFIG_MQ_IOSCHED_KYBER=[ym]$' out/.config; then
-              echo "Discarding Kyber tweak: already enabled in source config ($(grep -E '^CONFIG_MQ_IOSCHED_KYBER=[ym]$' out/.config))."
-            else
-              echo "Applying Kyber I/O scheduler: CONFIG_MQ_IOSCHED_KYBER=y"
-              ./scripts/config --file out/.config -e MQ_IOSCHED_KYBER
-            fi
-          fi
-
-          # BFQ I/O scheduler (discard if already enabled/module in source)
-          if [ "${IO_SCHEDULER}" = "bfq" ] || [ "${IO_SCHEDULER}" = "all" ]; then
-            if grep -qE '^CONFIG_IOSCHED_BFQ=[ym]$' out/.config; then
-              echo "Discarding BFQ tweak: already enabled in source config ($(grep -E '^CONFIG_IOSCHED_BFQ=[ym]$' out/.config))."
-            else
-              echo "Applying BFQ I/O scheduler: CONFIG_IOSCHED_BFQ=y"
-              ./scripts/config --file out/.config -e IOSCHED_BFQ
-            fi
-          fi
-
-          # CPQ I/O scheduler (only enable when newly integrated by the workflow)
-          if { [ "${IO_SCHEDULER}" = "cpq" ] || [ "${IO_SCHEDULER}" = "all" ]; } && [ -n "${CPQ_CONFIG_SYM:-}" ]; then
-            if grep -qE "^CONFIG_${CPQ_CONFIG_SYM}=[ym]$" out/.config; then
-              echo "Discarding CPQ tweak: already enabled in source config."
-            else
-              echo "Applying CPQ I/O scheduler: CONFIG_${CPQ_CONFIG_SYM}=y"
-              ./scripts/config --file out/.config -e "${CPQ_CONFIG_SYM}"
-            fi
-          fi
-          # BBRv3 TCP congestion control (built-in and set as default when tcp_congestion == bbr3)
-          if [ "${TCP_CONGESTION}" = "bbr3" ]; then
-            BBR_SYM="${BBRV3_CONFIG_SYM:-TCP_CONG_BBR3}"
-            BBR_DEF="${BBRV3_DEFAULT_SYM:-DEFAULT_BBR3}"
-            BBR_NAME="${BBRV3_CONG_NAME:-bbr3}"
-            if grep -qx "CONFIG_${BBR_SYM}=y" out/.config && grep -qx "CONFIG_DEFAULT_TCP_CONG=\"${BBR_NAME}\"" out/.config; then
-              echo "Skipping BBRv3 config: ${BBR_NAME} is already built-in and default in source config."
-            else
-              echo "Applying BBRv3 config: CONFIG_${BBR_SYM}=y (default=${BBR_NAME})"
-              ./scripts/config --file out/.config \
-                -e TCP_CONG_ADVANCED \
-                -e "${BBR_SYM}" \
-                -e NET_SCH_FQ \
-                -d DEFAULT_CUBIC \
-                -d DEFAULT_RENO \
-                -d DEFAULT_BBR \
-                -e "${BBR_DEF}" \
-                --set-str DEFAULT_TCP_CONG "${BBR_NAME}"
-            fi
-          fi
-
-          # CAKE network packet scheduler (discard if already enabled/module in source)
-          if [ "${NET_QDISC}" = "fq-cake" ]; then
-            if grep -qE '^CONFIG_NET_SCH_CAKE=[ym]$' out/.config; then
-              echo "Discarding CAKE tweak: already enabled in source config ($(grep -E '^CONFIG_NET_SCH_CAKE=[ym]$' out/.config))."
-            else
-              echo "Applying CAKE network scheduler: CONFIG_NET_SCH_CAKE=y"
-              ./scripts/config --file out/.config \
-                -e NET_SCHED \
-                -e NET_SCH_CAKE
-            fi
-          fi
-
-          make "${MAKE_ARGS[@]}" olddefconfig
-          if [ "${ENABLE_MGLRU}" = "true" ]; then
-            grep -qx 'CONFIG_LRU_GEN=y' out/.config
-            grep -qx 'CONFIG_LRU_GEN_ENABLED=y' out/.config
-          fi
-
-          if [ "${BORE_SCHEDULER}" = "boot-on" ] || [ "${BORE_SCHEDULER}" = "boot-off" ]; then
-            grep -qx "CONFIG_${BORE_CONFIG_SYM}=y" out/.config
-          fi
-
-          # Strict post-olddefconfig verification (never allow silent drops)
-          if [ "${ROOT_VARIANT}" != "none" ]; then
-            grep -qx 'CONFIG_KSU=y' out/.config
-          fi
-          case "${ROOT_VARIANT}" in
-            *-susfs|*-susfs-kpm)
-              grep -qx 'CONFIG_KSU_SUSFS=y' out/.config
-              ;;
-          esac
-          if [ "${ROOT_VARIANT}" = "sukisu-nova-susfs-kpm" ]; then
-            grep -qx 'CONFIG_KPM=y' out/.config
-          fi
-
-          if [ "${TCP_CONGESTION}" = "bbr" ]; then
-            grep -qx 'CONFIG_TCP_CONG_BBR=y' out/.config
-            grep -qx 'CONFIG_DEFAULT_TCP_CONG="bbr"' out/.config
-          fi
-
-          if [ "${IO_SCHEDULER}" = "adios" ] || [ "${IO_SCHEDULER}" = "all" ]; then
-            grep -qx "CONFIG_${ADIOS_CONFIG_SYM}=y" out/.config
-          fi
-
-          if [ "${BORE_SCHEDULER}" != "off" ]; then
-            grep -qx "CONFIG_${BORE_CONFIG_SYM}=y" out/.config
-          fi
-
-          if [ "${ENABLE_BASEBAND_GUARD}" = "true" ]; then
-            grep -qx 'CONFIG_BBG=y' out/.config
-            ! grep -qx 'CONFIG_BBG_BLOCK_BOOT=y' out/.config
-            ! grep -qx 'CONFIG_BBG_BLOCK_RECOVERY=y' out/.config
-            grep -E '^CONFIG_LSM=".*baseband_guard.*"' out/.config
-          fi
-
-          if [ "${ENABLE_DROIDSPACES}" = "true" ]; then
-            grep -qx 'CONFIG_SYSVIPC=y' out/.config
-            grep -qx 'CONFIG_POSIX_MQUEUE=y' out/.config
-            grep -qx 'CONFIG_IPC_NS=y' out/.config
-            grep -qx 'CONFIG_PID_NS=y' out/.config
-            grep -qx 'CONFIG_DEVTMPFS=y' out/.config
-          fi
-
-          if [ "${ENABLE_LAZY_RCU}" = "true" ] && [ "${LAZY_RCU_SUPPORTED}" = "true" ]; then
-            grep -qx 'CONFIG_RCU_LAZY=y' out/.config
-            ! grep -qx 'CONFIG_RCU_LAZY_DEFAULT_OFF=y' out/.config
-          fi
-
-          if [ "${NET_QDISC}" = "fq" ] || [ "${NET_QDISC}" = "fq-cake" ]; then
-            grep -qx 'CONFIG_DEFAULT_FQ=y' out/.config
-            grep -qx 'CONFIG_DEFAULT_NET_SCH="fq"' out/.config
-          fi
-
-          if [ "${ENABLE_HZ_300}" = "true" ]; then
-            grep -qx 'CONFIG_HZ_300=y' out/.config
-            grep -qx 'CONFIG_HZ=300' out/.config
-          fi
-          if [ "${IO_SCHEDULER}" = "kyber" ] || [ "${IO_SCHEDULER}" = "all" ]; then
-            grep -qE '^CONFIG_MQ_IOSCHED_KYBER=[ym]$' out/.config
-          fi
-
-          if [ "${IO_SCHEDULER}" = "bfq" ] || [ "${IO_SCHEDULER}" = "all" ]; then
-            grep -qE '^CONFIG_IOSCHED_BFQ=[ym]$' out/.config
-          fi
-
-          if { [ "${IO_SCHEDULER}" = "cpq" ] || [ "${IO_SCHEDULER}" = "all" ]; } && [ -n "${CPQ_CONFIG_SYM:-}" ]; then
-            grep -qx "CONFIG_${CPQ_CONFIG_SYM}=y" out/.config
-          fi
-          
-          if [ "${TCP_CONGESTION}" = "bbr3" ]; then
-            grep -qx "CONFIG_${BBRV3_CONFIG_SYM:-TCP_CONG_BBR3}=y" out/.config
-            grep -qx "CONFIG_DEFAULT_TCP_CONG=\"${BBRV3_CONG_NAME:-bbr3}\"" out/.config
-          fi
-
-          if [ "${NET_QDISC}" = "fq-cake" ]; then
-            grep -qE '^CONFIG_NET_SCH_CAKE=[ym]$' out/.config
-          fi
-
-
-      # Compile the GKI kernel Image with selected optimization/MLGO flags and capture the full build log
-      - name: Build kernel Image
-        run: |
-          set -euxo pipefail
-          cd kernel
-
-          BUILD_LOG="${GITHUB_WORKSPACE}/build.log"
-          MAKE_ARGS=(
-            O=out
-            ARCH=arm64
-            LLVM=1
-            LLVM_IAS=1
-            CC="ccache clang"
-            TARGET_PRODUCT=peridot
-          )
-          if [ -n "${LOCAL_SUFFIX:-}" ]; then
-            MAKE_ARGS+=(LOCALVERSION="-${LOCAL_SUFFIX}")
-          fi
-          if [ -n "${EXTRA_KCFLAGS:-}" ]; then
-            MAKE_ARGS+=(KCFLAGS="${EXTRA_KCFLAGS}")
-          fi
-
-          make -j"$(nproc)" "${MAKE_ARGS[@]}" Image 2>&1 | tee "${BUILD_LOG}"
-          test -s out/arch/arm64/boot/Image
-          ccache -s
-
-      # Apply SukiSU-Nova KPM patch_linux to the compiled arm64 Image before AnyKernel3 packaging
-      - name: Patch kernel Image for KPM (SukiSU-Nova)
-        if: ${{ inputs.root_variant == 'sukisu-nova-susfs-kpm' }}
-        run: |
-          set -euxo pipefail
-          cd kernel/out/arch/arm64/boot
-          curl -fSL --retry 3 --retry-delay 5 \
-            "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU_patch/main/kpm/kptools-linux" \
-            -o kptools-linux
-          curl -fSL --retry 3 --retry-delay 5 \
-            "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU_patch/main/kpm/kpimg" \
-            -o kpimg
-          chmod +x kptools-linux
-          ./kptools-linux -p -i Image -k kpimg -o oImage 2>&1 | tee kpm_patch.log
-          test -s oImage
-          grep -qE 'kpimg version:[[:space:]]*[1-9a-fA-F]' kpm_patch.log
-          mv -f oImage Image
-          rm -f kptools-linux kpimg kpm_patch.log
-          ls -lh Image
-
-      # Package Image.gz into an official osm0sis/AnyKernel3 zip with 64-bit arm64 tools for peridot
-      - name: Package AnyKernel3 flashable zip
-        env:
-          ROOT_VARIANT: ${{ inputs.root_variant }}
-        run: |
-          set -euxo pipefail
-          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git "${RUNNER_TEMP}/AnyKernel3"
-          git clone --depth=1 --single-branch -b arm64-tools https://github.com/osm0sis/AnyKernel3.git "${RUNNER_TEMP}/AnyKernel3-arm64-tools"
-
-          if [ -d "${RUNNER_TEMP}/AnyKernel3-arm64-tools/tools" ]; then
-            TOOLS_SRC="${RUNNER_TEMP}/AnyKernel3-arm64-tools/tools"
-          else
-            TOOLS_SRC="${RUNNER_TEMP}/AnyKernel3-arm64-tools"
-          fi
-
-          for bin in busybox magiskboot magiskpolicy fec httools_static lptools_static snapshotupdater_static; do
-            if [ -f "${TOOLS_SRC}/${bin}" ]; then
-              cp -fv "${TOOLS_SRC}/${bin}" "${RUNNER_TEMP}/AnyKernel3/tools/${bin}"
+              echo "::error::missing $dir/$f"
+              missing=1
             fi
           done
-          chmod +x "${RUNNER_TEMP}/AnyKernel3/tools/"*
+          if [ "$missing" = 1 ]; then
+            echo
+            echo "Config files that look related to this device:"
+            find "$dir" -type f \( -iname '*peridot*' -o -iname '*pineapple*' -o -name 'gki_defconfig' \) | sort
+            echo
+            echo "Re-run with the right 'defconfig' / 'extra_configs' inputs (paths are relative to $dir)."
+            exit 1
+          fi
 
-          # Confirm busybox and magiskboot are 64-bit ARM64 binaries before zipping
-          readelf -h "${RUNNER_TEMP}/AnyKernel3/tools/busybox" | grep -q "ELF64"
-          readelf -h "${RUNNER_TEMP}/AnyKernel3/tools/busybox" | grep -q "AArch64"
-          readelf -h "${RUNNER_TEMP}/AnyKernel3/tools/magiskboot" | grep -q "ELF64"
-          readelf -h "${RUNNER_TEMP}/AnyKernel3/tools/magiskboot" | grep -q "AArch64"
+      - id: matrix
+        env:
+          SELECTED: ${{ inputs.variant || 'all' }}
+        run: |
+          set -euo pipefail
+          all='["ksunext","ksunext-susfs","sukisu-nova","sukisu-nova-susfs","bakasu","bakasu-susfs"]'
+          if [ "$SELECTED" = all ]; then
+            echo "matrix=$all" >> "$GITHUB_OUTPUT"
+          else
+            echo "matrix=[\"$SELECTED\"]" >> "$GITHUB_OUTPUT"
+          fi
 
-          rm -rf \
-            "${RUNNER_TEMP}/AnyKernel3/.git" \
-            "${RUNNER_TEMP}/AnyKernel3/.github" \
-            "${RUNNER_TEMP}/AnyKernel3/ramdisk" \
-            "${RUNNER_TEMP}/AnyKernel3/patch" \
-            "${RUNNER_TEMP}/AnyKernel3/modules" \
-            "${RUNNER_TEMP}/AnyKernel3/README.md"
+  # ---------------------------------------------------------------------------
+  build:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    env:
+      VARIANT: ${{ matrix.variant }}
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
+          sudo apt-get clean
+          df -h /
 
-          KERNEL_STRING="${KERNEL_NAME} (${ROOT_VARIANT}, ${KERNEL_VERSION}, ${SHORT_COMMIT})"
-          cp -v "${GITHUB_WORKSPACE}/builder/anykernel3/anykernel.sh" "${RUNNER_TEMP}/AnyKernel3/anykernel.sh"
-          sed -i "s|__KERNEL_STRING__|${KERNEL_STRING}|g" "${RUNNER_TEMP}/AnyKernel3/anykernel.sh"
-
-          # Compress raw Image to Image.gz for AnyKernel3
-          gzip -n -9 -c kernel/out/arch/arm64/boot/Image > "${RUNNER_TEMP}/AnyKernel3/Image.gz"
-          test -s "${RUNNER_TEMP}/AnyKernel3/Image.gz"
-
-          mkdir -p "${GITHUB_WORKSPACE}/artifacts"
-          (cd "${RUNNER_TEMP}/AnyKernel3" && zip -r9 "${GITHUB_WORKSPACE}/artifacts/${ZIP_NAME}" .)
-          cp -v kernel/out/arch/arm64/boot/Image "${GITHUB_WORKSPACE}/artifacts/Image"
-          cp -v "${RUNNER_TEMP}/AnyKernel3/Image.gz" "${GITHUB_WORKSPACE}/artifacts/Image.gz"
-          cp -v "${GITHUB_WORKSPACE}/build.log" "${GITHUB_WORKSPACE}/artifacts/build.log"
-          ls -lh "${GITHUB_WORKSPACE}/artifacts"
-
-      # Upload the AnyKernel3 zip, raw Image, Image.gz, and build log as a workflow artifact
-      - name: Upload build artifacts
-        uses: actions/upload-artifact@v6
+      - uses: actions/checkout@v4
         with:
-          name: ${{ env.KERNEL_NAME }}-${{ inputs.root_variant }}-${{ env.BUILD_DATE }}-${{ env.SHORT_COMMIT }}
-          path: artifacts/
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Parse variant
+        run: |
+          set -euo pipefail
+          susfs=false
+          case "$VARIANT" in *-susfs) susfs=true ;; esac
+          echo "SUSFS=$susfs" >> "$GITHUB_ENV"
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex libssl-dev libelf-dev cpio zip lz4 xz-utils \
+            dwarves python3 rsync gawk
+
+      - name: Restore clang cache
+        id: clang-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/clang
+          key: clang-${{ env.CLANG_BRANCH }}-${{ env.CLANG_VERSION }}
+
+      - name: Fetch clang
+        run: |
+          set -euo pipefail
+          if [ ! -x "$HOME/clang/bin/clang" ]; then
+            mkdir -p "$HOME/clang"
+            url="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/${CLANG_BRANCH}/clang-${CLANG_VERSION}.tar.gz"
+            curl -fsSL --retry 5 --retry-delay 5 "$url" | tar -xz -C "$HOME/clang"
+          fi
+          echo "$HOME/clang/bin" >> "$GITHUB_PATH"
+          "$HOME/clang/bin/clang" --version | head -n1
+
+      # -----------------------------------------------------------------------
+      # Root + SUSFS integration.
+      # KernelSU is cloned with full history (the version number is derived from
+      # the commit count) and wired in by hand, exactly like each project's
+      # kernel/setup.sh does, but with the ref verified instead of silently
+      # falling back to a default branch.
+      # -----------------------------------------------------------------------
+      - name: Integrate root (and SUSFS)
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+
+          resolve() {
+            git rev-parse -q --verify "refs/remotes/origin/$1^{commit}" 2>/dev/null \
+              || git rev-parse -q --verify "$1^{commit}" 2>/dev/null
+          }
+
+          case "$VARIANT" in
+            ksunext)
+              REPO=https://github.com/KernelSU-Next/KernelSU-Next.git
+              REFS=("$KSUN_REF") ;;
+            ksunext-susfs)
+              # Upstream KernelSU-Next ships no built-in SUSFS; this fork does.
+              REPO=https://github.com/pershoot/KernelSU-Next.git
+              REFS=("$KSUN_SUSFS_REF") ;;
+            sukisu-nova)
+              REPO=https://github.com/SukiSU-Nova/SukiSU-Nova.git
+              REFS=("$NOVA_REF") ;;
+            sukisu-nova-susfs)
+              REPO=https://github.com/SukiSU-Nova/SukiSU-Nova.git
+              if [ -n "$NOVA_SUSFS_REF" ]; then REFS=("$NOVA_SUSFS_REF"); else REFS=(builtin-new builtin); fi ;;
+            bakasu|bakasu-susfs)
+              REPO=https://github.com/Baka-SU/BakaSU.git
+              REFS=("$BAKASU_REF") ;;
+            *)
+              echo "::error::unknown variant $VARIANT"; exit 1 ;;
+          esac
+
+          echo "::group::clone $REPO"
+          rm -rf KernelSU
+          git clone --no-checkout --quiet "$REPO" KernelSU
+          cd KernelSU
+          SHA=""; REF=""
+          for r in "${REFS[@]}"; do
+            SHA="$(resolve "$r" || true)"
+            if [ -n "$SHA" ]; then REF="$r"; break; fi
+          done
+          if [ -z "$SHA" ]; then
+            echo "::error::none of (${REFS[*]}) exist in $REPO"
+            git branch -r
+            exit 1
+          fi
+          git checkout -q --detach "$SHA"
+          cd ..
+          echo "::endgroup::"
+          echo "root: $REPO @ $REF ($SHA)"
+
+          # drivers/kernelsu -> ../KernelSU/kernel, plus Makefile/Kconfig hooks
+          ln -sfn ../KernelSU/kernel drivers/kernelsu
+          grep -q kernelsu drivers/Makefile \
+            || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+          grep -q kernelsu drivers/Kconfig \
+            || sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+          test -f KernelSU/kernel/Kconfig
+
+          SUSFS_SHA=""
+          if [ "$SUSFS" = true ]; then
+            # These three forks carry the KernelSU side of SUSFS themselves.
+            if ! grep -rqE '^[[:space:]]*config[[:space:]]+KSU_SUSFS$' KernelSU/kernel --include='Kconfig*'; then
+              echo "::error::$REPO @ $REF has no CONFIG_KSU_SUSFS. Pick a ref that ships SUSFS."
+              exit 1
+            fi
+
+            echo "::group::SUSFS kernel-side patch"
+            SD="$RUNNER_TEMP/susfs4ksu"
+            rm -rf "$SD"
+            git clone --no-checkout --quiet https://gitlab.com/simonpunk/susfs4ksu.git "$SD"
+            pushd "$SD" >/dev/null
+            SUSFS_SHA="$(resolve "$SUSFS_REF" || true)"
+            if [ -z "$SUSFS_SHA" ]; then
+              echo "::error::SUSFS ref '$SUSFS_REF' not found"; git branch -r; exit 1
+            fi
+            git checkout -q --detach "$SUSFS_SHA"
+            popd >/dev/null
+
+            KP="$SD/kernel_patches"
+            cp -a "$KP/fs/." fs/
+            cp -a "$KP/include/linux/." include/linux/
+            PATCH="$(ls "$KP"/50_add_susfs_in_*.patch | head -n1)"
+            echo "applying $(basename "$PATCH") from $SUSFS_REF ($SUSFS_SHA)"
+            if ! patch -p1 --forward --no-backup-if-mismatch < "$PATCH"; then
+              echo "::error::SUSFS kernel patch did not apply cleanly (rejects are uploaded as an artifact)"
+              find . -name '*.rej' -not -path './KernelSU/*' | head -n 50
+              exit 1
+            fi
+            echo "::endgroup::"
+          fi
+
+          {
+            echo "ROOT_REPO=$REPO"
+            echo "ROOT_REF=$REF"
+            echo "ROOT_SHA=$SHA"
+            echo "SUSFS_SHA=$SUSFS_SHA"
+          } >> "$GITHUB_ENV"
+
+          {
+            echo "### $VARIANT"
+            echo "- root: \`$REPO\` @ \`$REF\` (\`${SHA:0:12}\`)"
+            if [ "$SUSFS" = true ]; then
+              echo "- susfs4ksu: \`$SUSFS_REF\` (\`${SUSFS_SHA:0:12}\`)"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Configure and build
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+
+          OUT="$RUNNER_TEMP/out"
+          rm -rf "$OUT"; mkdir -p "$OUT"
+          : > .scmversion        # no "-dirty" / git sha suffix on the kernel release
+
+          kmake() {
+            make -j"$(nproc)" O="$OUT" ARCH=arm64 \
+              LLVM=1 LLVM_IAS=1 \
+              CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_COMPAT=arm-linux-gnueabi- \
+              KBUILD_BUILD_USER=github KBUILD_BUILD_HOST=actions \
+              "$@"
+          }
+
+          echo "::group::defconfig"
+          kmake "$DEFCONFIG"
+          for f in $EXTRA_CONFIGS; do kmake "$f"; done
+          echo "::endgroup::"
+
+          C=(./scripts/config --file "$OUT/.config")
+          "${C[@]}" -e KSU -d WERROR
+          # kprobe-based hooks are what the non-SUSFS builds rely on
+          "${C[@]}" -e KPROBES -e KPROBE_EVENTS
+
+          case "$LTO" in
+            thin) "${C[@]}" -d LTO_NONE -d LTO_CLANG_FULL -e LTO_CLANG_THIN ;;
+            full) "${C[@]}" -d LTO_NONE -d LTO_CLANG_THIN -e LTO_CLANG_FULL ;;
+            none) "${C[@]}" -d LTO_CLANG_FULL -d LTO_CLANG_THIN -e LTO_NONE ;;
+          esac
+
+          if [ "$SUSFS" = true ]; then
+            "${C[@]}" -e KSU_SUSFS \
+              -e KSU_SUSFS_SUS_PATH -e KSU_SUSFS_SUS_MOUNT -e KSU_SUSFS_SUS_KSTAT \
+              -e KSU_SUSFS_SUS_MAP -e KSU_SUSFS_SPOOF_UNAME -e KSU_SUSFS_OPEN_REDIRECT \
+              -e KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS -e KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
+          else
+            "${C[@]}" -d KSU_SUSFS
+          fi
+          kmake olddefconfig
+
+          # Make sure Kconfig did not silently drop what we asked for.
+          grep -qx 'CONFIG_KSU=y' "$OUT/.config" \
+            || { echo "::error::CONFIG_KSU=y did not survive olddefconfig"; grep -E 'KSU|KPROBES' "$OUT/.config" || true; exit 1; }
+          if [ "$SUSFS" = true ]; then
+            grep -qx 'CONFIG_KSU_SUSFS=y' "$OUT/.config" \
+              || { echo "::error::CONFIG_KSU_SUSFS=y did not survive olddefconfig"; grep -E 'KSU' "$OUT/.config" || true; exit 1; }
+          elif grep -qx 'CONFIG_KSU_SUSFS=y' "$OUT/.config"; then
+            echo "::error::SUSFS is enabled in a non-SUSFS variant"; exit 1
+          fi
+          grep -E '^CONFIG_(KSU|LTO_CLANG|KPROBES)' "$OUT/.config" || true
+
+          echo "::group::build Image"
+          set -o pipefail
+          kmake Image 2>&1 | tee "$RUNNER_TEMP/build.log"
+          echo "::endgroup::"
+
+          test -f "$OUT/arch/arm64/boot/Image"
+          ls -lh "$OUT/arch/arm64/boot/Image"
+          cat "$OUT/include/config/kernel.release"
+
+      - name: Package AnyKernel3 zip
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/out"
+          DIST="$RUNNER_TEMP/dist"
+          AK="$RUNNER_TEMP/AnyKernel3"
+          mkdir -p "$DIST"
+
+          git clone --depth=1 --quiet https://github.com/osm0sis/AnyKernel3.git "$AK"
+          rm -rf "$AK/.git" "$AK/.github"
+
+          if [ -f "$GITHUB_WORKSPACE/anykernel/anykernel.sh" ]; then
+            echo "using the anykernel/ folder from the kernel tree"
+            cp -a "$GITHUB_WORKSPACE/anykernel/." "$AK/"
+          else
+            cat > "$AK/anykernel.sh" <<EOF
+          ### AnyKernel3 Ramdisk Mod Script
+          properties() { '
+          kernel.string=${DEVICE} kernel (${VARIANT})
+          do.devicecheck=1
+          do.modules=0
+          do.systemless=0
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=${DEVICE}
+          supported.versions=
+          supported.patchlevels=
+          supported.vendorpatchlevels=
+          '; }
+
+          BLOCK=boot;
+          IS_SLOT_DEVICE=auto;
+          RAMDISK_COMPRESSION=auto;
+          PATCH_VBMETA_FLAG=auto;
+
+          . tools/ak3-core.sh;
+          split_boot;
+          flash_boot;
+          EOF
+          fi
+
+          cp "$OUT/arch/arm64/boot/Image" "$AK/Image"
+
+          NAME="${DEVICE}-${VARIANT}-$(date -u +%Y%m%d)-${GITHUB_SHA::7}"
+          (cd "$AK" && zip -r9q "$DIST/$NAME.zip" . -x 'README.md' '*placeholder')
+          gzip -c "$OUT/.config" > "$DIST/config-$VARIANT.gz"
+
+          {
+            echo "variant:        $VARIANT"
+            echo "kernel release: $(cat "$OUT/include/config/kernel.release")"
+            echo "root:           $ROOT_REPO @ $ROOT_REF (${ROOT_SHA:0:12})"
+            if [ "$SUSFS" = true ]; then
+              echo "susfs4ksu:      $SUSFS_REF (${SUSFS_SHA:0:12})"
+            fi
+            echo "clang:          $(clang --version | head -n1)"
+            echo "lto:            $LTO"
+            echo "kernel source:  $GITHUB_REPOSITORY@${GITHUB_SHA:0:12}"
+          } > "$DIST/buildinfo-$VARIANT.txt"
+          cat "$DIST/buildinfo-$VARIANT.txt"
+          ls -lh "$DIST"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-${{ matrix.variant }}
+          path: ${{ runner.temp }}/dist/*
+          retention-days: 14
           if-no-files-found: error
 
-      # Upload the build log on failure so compilation errors can still be downloaded
-      - name: Upload build log on failure
-        if: failure() && hashFiles('build.log') != ''
-        uses: actions/upload-artifact@v6
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
         with:
-          name: failed-build-log-${{ inputs.root_variant }}-${{ github.run_id }}
-          path: build.log
-          if-no-files-found: error
+          name: debug-${{ matrix.variant }}
+          path: |
+            ${{ runner.temp }}/build.log
+            ${{ runner.temp }}/out/.config
+            ${{ github.workspace }}/**/*.rej
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # ---------------------------------------------------------------------------
+  release:
+    if: ${{ !cancelled() && inputs.release }}
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: kernel-*
+          merge-multiple: true
+          path: dist
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="peridot-$(date -u +%Y%m%d-%H%M)"
+          {
+            echo "Kernel zips for peridot (Redmi Turbo 3 / POCO F6). Back up your boot image first."
+            echo
+            echo "Install the manager that matches the zip you flash:"
+            echo "- \`ksunext*\`: KernelSU-Next manager"
+            echo "- \`sukisu-nova*\`: SukiSU Nova manager"
+            echo "- \`bakasu*\`: BakaSU manager"
+            echo
+            echo "The \`*-susfs\` zips also need a SUSFS userspace module to configure hiding."
+            echo
+            echo '```'
+            cat dist/buildinfo-*.txt
+            echo '```'
+          } > notes.md
+          gh release create "$tag" dist/*.zip \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "$tag" --notes-file notes.md
