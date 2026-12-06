@@ -295,7 +295,7 @@ jobs:
             echo "ZIP_NAME=${ZIP_NAME}"
           } >> "${GITHUB_ENV}"
 
-# Cache AOSP Clang only on cloud runners (self-hosted keeps it permanently in ~/toolchains)
+      # Cache AOSP Clang only on cloud runners (self-hosted keeps it permanently in ~/toolchains)
       - name: Cache AOSP Clang/LLVM toolchain
         if: ${{ inputs.runner != 'self-hosted' }}
         id: cache-clang
@@ -304,7 +304,7 @@ jobs:
           path: ${{ runner.temp }}/clang
           key: aosp-clang-${{ env.CLANG_VERSION }}
 
-# Download and verify AOSP Clang/LLVM only if missing locally, then add it to PATH
+      # Download and verify AOSP Clang/LLVM only if missing locally, then add it to PATH
       - name: Download AOSP Clang/LLVM toolchain
         env:
           RUNNER_TYPE: ${{ inputs.runner }}
@@ -463,7 +463,7 @@ jobs:
 
           test -f drivers/kernelsu/Kconfig
 
-      # Strictly dry-run and apply simonpunk SUSFS gki-android14-6.1 patches for all SUSFS root variants
+      # Strictly dry-run and apply simonpunk SUSFS gki-android14-6.1 patches (auto-skipping fs/proc/bootconfig.c if already patched/modified)
       - name: Apply SUSFS kernel patches (gki-android14-6.1)
         if: ${{ contains(inputs.root_variant, '-susfs') }}
         run: |
@@ -471,6 +471,7 @@ jobs:
           chmod +x "${GITHUB_WORKSPACE}/builder/scripts/apply_patch_strict.sh"
           cd kernel
 
+          rm -rf "${RUNNER_TEMP}/susfs4ksu"
           git clone --depth=1 --single-branch -b gki-android14-6.1 \
             https://gitlab.com/simonpunk/susfs4ksu.git \
             "${RUNNER_TEMP}/susfs4ksu"
@@ -478,8 +479,43 @@ jobs:
           cp -v "${RUNNER_TEMP}/susfs4ksu/kernel_patches/fs/"* fs/
           cp -v "${RUNNER_TEMP}/susfs4ksu/kernel_patches/include/linux/"* include/linux/
 
-          "${GITHUB_WORKSPACE}/builder/scripts/apply_patch_strict.sh" \
-            "${RUNNER_TEMP}/susfs4ksu/kernel_patches/50_add_susfs_in_gki-android14-6.1.patch"
+          SUSFS_PATCH="${RUNNER_TEMP}/susfs4ksu/kernel_patches/50_add_susfs_in_gki-android14-6.1.patch"
+          BOOTCONFIG_PATCH="${RUNNER_TEMP}/susfs_bootconfig_only.patch"
+          FILTERED_PATCH="${RUNNER_TEMP}/50_add_susfs_no_bootconfig.patch"
+
+          python3 - "${SUSFS_PATCH}" "${BOOTCONFIG_PATCH}" "${FILTERED_PATCH}" <<'PY'
+          import pathlib, sys
+
+          lines = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8", errors="surrogateescape").splitlines(keepends=True)
+          has_diff = any(l.startswith("diff ") for l in lines)
+
+          blocks, cur = [], []
+          for i, l in enumerate(lines):
+              is_new = l.startswith("diff ") if has_diff else (
+                  l.startswith("--- ") and i + 1 < len(lines) and lines[i + 1].startswith("+++ ")
+              )
+              if is_new and cur:
+                  blocks.append("".join(cur))
+                  cur = []
+              cur.append(l)
+          if cur:
+              blocks.append("".join(cur))
+
+          is_bc = lambda b: any("fs/proc/bootconfig.c" in h for h in b.splitlines()[:5])
+          pathlib.Path(sys.argv[2]).write_text("".join(b for b in blocks if is_bc(b)), encoding="utf-8", errors="surrogateescape")
+          pathlib.Path(sys.argv[3]).write_text("".join(b for b in blocks if not is_bc(b)), encoding="utf-8", errors="surrogateescape")
+          PY
+
+          PATCH_TO_APPLY="${SUSFS_PATCH}"
+          if [ -f fs/proc/bootconfig.c ] && grep -q "CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG" fs/proc/bootconfig.c; then
+            echo "::notice::fs/proc/bootconfig.c already has SUSFS hook; skipping bootconfig hunk."
+            PATCH_TO_APPLY="${FILTERED_PATCH}"
+          elif [ -s "${BOOTCONFIG_PATCH}" ] && ! patch --batch --forward --dry-run -p1 -i "${BOOTCONFIG_PATCH}" >/dev/null 2>&1; then
+            echo "::notice::fs/proc/bootconfig.c is already modified/patched; skipping bootconfig hunk."
+            PATCH_TO_APPLY="${FILTERED_PATCH}"
+          fi
+
+          "${GITHUB_WORKSPACE}/builder/scripts/apply_patch_strict.sh" "${PATCH_TO_APPLY}"
 
           rm -fv \
             android/abi_gki_protected_exports_aarch64 \
@@ -643,8 +679,8 @@ jobs:
 
           cd kernel
           "${GITHUB_WORKSPACE}/builder/scripts/apply_patch_strict.sh" "${UNICODE_PATCH}"
-          # Dry-run and apply local KMI-safe Linux 6.1 BBRv3 patch (discards if BBRv3 is already in source)
-      
+
+      # Dry-run and apply local KMI-safe Linux 6.1 BBRv3 patch (discards if BBRv3 is already in source)
       - name: Apply KMI-safe BBRv3 patch (6.1)
         if: ${{ inputs.tcp_congestion == 'bbr3' }}
         run: |
