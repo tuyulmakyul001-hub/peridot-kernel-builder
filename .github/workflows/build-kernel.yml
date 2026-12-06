@@ -90,9 +90,9 @@ on:
         type: choice
         default: "off"
         options:
-          - off
-          - boot-on
-          - boot-off
+          - "off"
+          - "boot-on"
+          - "boot-off"
       enable_baseband_guard:
         description: "Enable Baseband-guard LSM (boot/recovery stay writable)"
         required: false
@@ -596,7 +596,7 @@ jobs:
 
       # Dry-run and apply local KMI-safe Linux 6.1 BORE scheduler patch and set sched_bore boot default
       - name: Apply KMI-safe BORE scheduler patch (6.1)
-        if: ${{ inputs.bore_scheduler != 'off' }}
+        if: ${{ inputs.bore_scheduler == 'boot-on' || inputs.bore_scheduler == 'boot-off' }}
         env:
           BORE_SCHEDULER: ${{ inputs.bore_scheduler }}
         run: |
@@ -799,7 +799,7 @@ jobs:
           fi
 
           # BORE CPU scheduler
-          if [ "${BORE_SCHEDULER}" != "off" ]; then
+          if [ "${BORE_SCHEDULER}" = "boot-on" ] || [ "${BORE_SCHEDULER}" = "boot-off" ]; then
             ./scripts/config --file out/.config -e "${BORE_CONFIG_SYM}"
           fi
 
@@ -977,6 +977,10 @@ jobs:
           if [ "${ENABLE_MGLRU}" = "true" ]; then
             grep -qx 'CONFIG_LRU_GEN=y' out/.config
             grep -qx 'CONFIG_LRU_GEN_ENABLED=y' out/.config
+          fi
+
+          if [ "${BORE_SCHEDULER}" = "boot-on" ] || [ "${BORE_SCHEDULER}" = "boot-off" ]; then
+            grep -qx "CONFIG_${BORE_CONFIG_SYM}=y" out/.config
           fi
 
           # Strict post-olddefconfig verification (never allow silent drops)
